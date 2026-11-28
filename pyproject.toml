@@ -1,13 +1,26 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
 [project]
 name = "funshell"
-version = "1.0.23"
-description = "轻量级 Python shell 命令执行工具，支持实时流式输出或捕获输出为字符串、超时与工作目录控制、批量命令执行，并提供按端口/进程名查询与终止进程的 CLI 和 Python API。"
+version = "2.0.0"
+description = "Cross-platform shell execution and port/process query & kill library powered by Rust"
 readme = "README.md"
-license = "MIT"
 requires-python = ">=3.12"
-dependencies = [ "farlog>=1.1.7", "typer>=0.15.3",]
-keywords = [ "shell", "subprocess", "command", "execute",]
+keywords = ["shell", "subprocess", "process", "port", "kill"]
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+]
+# 零运行时依赖：核心命令执行、跨平台进程/端口发现与信号终止全在 Rust 扩展内完成，
+# 不再依赖 farlog / typer / lsof / ss / ps / kill。
+dependencies = []
+license = "MIT"
 license-files = ["LICENSE"]
+
 [[project.authors]]
 name = "牛哥"
 email = "niuliangtao@qq.com"
@@ -15,6 +28,7 @@ email = "niuliangtao@qq.com"
 [[project.authors]]
 name = "farfarfun"
 email = "farfarfun@qq.com"
+
 [[project.maintainers]]
 name = "牛哥"
 email = "niuliangtao@qq.com"
@@ -22,29 +36,24 @@ email = "niuliangtao@qq.com"
 [[project.maintainers]]
 name = "farfarfun"
 email = "farfarfun@qq.com"
-[project.scripts]
-funshell = "funshell.cli:main"
+
+# 对齐 funget / funsecret：PyPI 包只提供 Python API，不安装 funshell 命令。
+# 命令行统一通过 apt / brew / cargo install / GitHub Release 静态二进制分发。
 
 [project.urls]
 Organization = "https://github.com/farfarfun"
 Repository = "https://github.com/farfarfun/funshell"
 Releases = "https://github.com/farfarfun/funshell/releases"
 
-[tool.setuptools]
-
-[tool.setuptools.packages.find]
-where = [ "src",]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[tool.maturin]
+features = ["pyo3/abi3-py312"]
+module-name = "funshell._funshell"
+python-source = "src"
+manifest-path = "crates/funshell-py/Cargo.toml"
+strip = true
 
 [dependency-groups]
-dev = [ "pytest>=8.0", "ruff>=0.16",]
+dev = ["pytest>=8.0", "ruff>=0.16"]
 
-[tool.ruff.lint]
-ignore = [
-    # farlog（基于 loguru）的日志调用用 `{}` 占位符传参，不是 stdlib logging 的
-    # `%s` 语法；ruff 把 logger 调用当成 stdlib logging 处理，误判为参数过多。
-    "PLE1205",
-]
+[tool.ruff]
+target-version = "py312"

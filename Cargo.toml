@@ -1,0 +1,31 @@
+# 纯虚拟工作区：根目录不再是一个 crate。三个 crate 全部在 crates/ 下，
+# 顶层 src/ 让给 Python 包（src layout）。这样「哪个目录是谁的」不再有歧义 ——
+# Rust 看 crates/，Python 看 src/。
+[workspace]
+members = ["crates/funshell-core", "crates/funshell", "crates/funshell-py"]
+resolver = "2"
+
+[workspace.package]
+# crates/funshell-py（PyO3 扩展）和 crates/funshell（CLI 二进制）跟这个号走，
+# 与 pyproject.toml 保持同步。crates/funshell-core 维护独立的 0.x 版本线。
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/farfarfun/funshell"
+rust-version = "1.82"
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+encoding_rs = "0.8"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+funshell-core = { path = "crates/funshell-core", version = "0.1.0" }
+libc = "0.2"
+log = "0.4"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+thiserror = "2"
+wait-timeout = "0.2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

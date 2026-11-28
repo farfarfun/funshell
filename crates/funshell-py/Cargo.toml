@@ -1,0 +1,21 @@
+[package]
+name = "funshell-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# 不继承 workspace 的 1.82：pyo3 0.29 要求 1.83。仅扩展模块受影响，
+# funshell-core 与 funshell CLI 保持 1.82。
+rust-version = "1.83"
+description = "funshell 的 Python 扩展模块"
+publish = false
+
+[lib]
+name = "_funshell"
+crate-type = ["cdylib"]
+
+[dependencies]
+# 刻意不依赖 ../funshell（CLI crate）：wheel 只提供 Python API，命令行走 apt / brew / cargo / Release。
+funshell-core.workspace = true
+pyo3 = { version = "0.29", features = ["extension-module"] }
+pyo3-log = "0.13"

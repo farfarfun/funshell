@@ -1,105 +1,118 @@
-"""CLI smoke tests for funshell (port/name query + kill), all discovery/kill mocked."""
+"""funshell 独立 Rust CLI 二进制测试。"""
 
+import json
+import os
+import socket
 import subprocess
-from unittest.mock import patch
+import sys
+from pathlib import Path
 
-from typer.testing import CliRunner
+import pytest
 
-from funshell.cli import app
-from funshell.kill import ProcInfo, ProcessFinder
-
-runner = CliRunner()
-
-
-def test_port_query_no_kill():
-    fake_lsof_output = (
-        "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
-        "python  42   user   3u  IPv4 12345      0t0  TCP *:8080 (LISTEN)\n"
-    )
-    completed = subprocess.CompletedProcess(
-        args=["lsof"], returncode=0, stdout=fake_lsof_output, stderr=""
-    )
-    with (
-        patch("funshell.kill.subprocess.run", return_value=completed) as mock_run,
-    ):
-        result = runner.invoke(app, ["port", "8080"])
-
-    assert result.exit_code == 0
-    assert mock_run.call_count == 1
-    assert "pid=42" in result.output
-    assert "port=8080" in result.output
+ROOT = Path(__file__).resolve().parent.parent
+BIN_NAME = "funshell.exe" if sys.platform == "win32" else "funshell"
 
 
-def test_port_query_with_kill():
-    fake_lsof_output = (
-        "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
-        "python  42   user   3u  IPv4 12345      0t0  TCP *:8080 (LISTEN)\n"
-    )
-    completed = subprocess.CompletedProcess(
-        args=["lsof"], returncode=0, stdout=fake_lsof_output, stderr=""
-    )
-    with (
-        patch("funshell.kill.subprocess.run", return_value=completed) as mock_run,
-    ):
-        result = runner.invoke(app, ["port", "8080", "--kill"])
-
-    assert result.exit_code == 0
-    assert mock_run.call_args_list[-1].args[0] == ["kill", "-9", "42"]
-
-
-def test_port_query_no_match():
-    empty = subprocess.CompletedProcess(
-        args=["lsof"], returncode=1, stdout="", stderr=""
-    )
-    with patch("funshell.kill.subprocess.run", return_value=empty):
-        result = runner.invoke(app, ["port", "9999"])
-
-    assert result.exit_code == 0
-    assert "no matching process found" in result.output
-
-
-def test_name_query_with_kill():
-    fake_ps_output = (
-        "  PID COMMAND         COMMAND\n  789 myproc          myproc --run\n"
-    )
-    completed = subprocess.CompletedProcess(
-        args=["ps"], returncode=0, stdout=fake_ps_output, stderr=""
-    )
-    with (
-        patch("funshell.kill.subprocess.run", return_value=completed) as mock_run,
-    ):
-        result = runner.invoke(app, ["name", "myproc", "--kill", "--sig", "TERM"])
-
-    assert result.exit_code == 0
-    assert mock_run.call_args_list[-1].args[0] == ["kill", "-15", "789"]
-    assert "pid=789" in result.output
-
-
-def test_kill_failure_exits_nonzero():
-    finder = ProcessFinder()
-    finder.procs = [ProcInfo(pid=42, name="python", cmd="python")]
-    with (
-        patch("funshell.cli.ProcessFinder.find_by_port", return_value=finder),
-        patch("funshell.kill._run") as mock_run,
-    ):
-        mock_run.return_value = subprocess.CompletedProcess(
-            args=["kill"], returncode=1, stdout="", stderr="not permitted"
+def _find_cli_bin() -> Path | None:
+    candidates: list[Path] = []
+    if env_target := os.environ.get("CARGO_TARGET_DIR"):
+        candidates.append(Path(env_target) / "release" / BIN_NAME)
+    candidates.append(ROOT / "target" / "release" / BIN_NAME)
+    try:
+        meta = subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
         )
-        result = runner.invoke(app, ["port", "8080", "--kill"])
+        target_dir = json.loads(meta.stdout).get("target_directory")
+        if target_dir:
+            candidates.append(Path(target_dir) / "release" / BIN_NAME)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        pass
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
 
-    assert result.exit_code == 1
-    assert "PID(s) 42" in result.output
+
+def _require_cli() -> Path:
+    path = _find_cli_bin()
+    if path is None:
+        pytest.skip("CLI binary not built")
+    return path
 
 
-def test_invalid_signal_is_rejected_without_running_kill():
-    finder = ProcessFinder()
-    finder.procs = [ProcInfo(pid=42, name="python", cmd="python")]
-    with (
-        patch("funshell.cli.ProcessFinder.find_by_port", return_value=finder),
-        patch("funshell.kill._run") as mock_run,
-    ):
-        result = runner.invoke(app, ["port", "8080", "--kill", "--sig", "9; id"])
+def _run_cli(bin_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(bin_path), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
-    assert result.exit_code != 0
-    assert "invalid signal" in result.output
-    mock_run.assert_not_called()
+
+def test_cli_version_and_help():
+    bin_path = _require_cli()
+    res = _run_cli(bin_path, "--version")
+    assert res.returncode == 0
+    assert "funshell 2.0.0" in res.stdout
+
+    help_res = _run_cli(bin_path, "--help")
+    assert help_res.returncode == 0
+    assert "port" in help_res.stdout
+    assert "name" in help_res.stdout
+    assert "run" in help_res.stdout
+
+
+def test_cli_port_query_real_listener():
+    bin_path = _require_cli()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        res = _run_cli(bin_path, "port", str(port))
+        assert res.returncode == 0
+        assert f"pid={os.getpid()}" in res.stdout
+        assert f"port={port}" in res.stdout
+
+
+def test_cli_port_query_no_match():
+    bin_path = _require_cli()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        free_port = srv.getsockname()[1]
+
+    res = _run_cli(bin_path, "port", str(free_port))
+    assert res.returncode == 0
+    assert "no matching process found" in res.stdout
+
+
+def test_cli_name_query_and_kill_real_child():
+    bin_path = _require_cli()
+    marker = f"funshell_cli_kill_{os.getpid()}"
+    child = subprocess.Popen(
+        [sys.executable, "-c", f"import time; _ = {marker!r}; time.sleep(30)"]
+    )
+    try:
+        res = _run_cli(bin_path, "name", marker, "--kill", "--sig", "TERM")
+        assert res.returncode == 0
+        assert f"pid={child.pid}" in res.stdout
+    finally:
+        child.wait(timeout=5)
+
+
+def test_cli_invalid_signal_rejected():
+    bin_path = _require_cli()
+    res = _run_cli(bin_path, "port", "8080", "--kill", "--sig", "9; id")
+    assert res.returncode != 0
+    assert "invalid signal" in res.stderr
+
+
+def test_cli_run_subcommand():
+    bin_path = _require_cli()
+    res = _run_cli(bin_path, "run", "echo funshell-ok", "--capture")
+    assert res.returncode == 0
+    assert res.stdout.strip() == "funshell-ok"

@@ -1,10 +1,13 @@
-"""funshell 公共 API 的轻量测试。
+"""funshell Python 扩展（Rust PyO3）公共 API 测试。
 
-测试使用无害命令，并 mock 进程发现与终止操作，避免依赖主机进程表或真的终止进程。
+所有测试使用无害命令、本进程临时监听端口与自建短生命周期子进程，不触碰宿主进程。
 """
 
+import os
+import socket
 import subprocess
-from unittest.mock import patch
+import sys
+import tempfile
 
 import pytest
 
@@ -15,35 +18,43 @@ def test_import_top_level():
     assert hasattr(funshell, "run_shell")
     assert hasattr(funshell, "run_shell_list")
     assert hasattr(funshell, "kill_process")
-    assert funshell.__all__ == ["run_shell", "run_shell_list", "kill_process"]
+    assert set(funshell.__all__) == {"run_shell", "run_shell_list", "kill_process"}
 
 
 def test_import_submodules():
     from funshell import kill, run
 
-    assert run is not None
-    assert kill is not None
+    assert hasattr(run, "run_shell")
+    assert hasattr(run, "run_shell_list")
+    assert hasattr(kill, "ProcInfo")
+    assert hasattr(kill, "ProcessFinder")
+    assert hasattr(kill, "kill_process")
 
 
 def test_run_shell_printf_true_returns_exit_code_string():
     from funshell import run_shell
 
-    result = run_shell("echo hello", printf=True)
-    assert result == "0"
+    assert run_shell("echo hello", printf=True) == "0"
 
 
 def test_run_shell_printf_false_captures_output():
     from funshell import run_shell
 
-    result = run_shell("echo hello world", printf=False)
-    assert result == "hello world"
+    assert run_shell("echo hello world", printf=False) == "hello world"
 
 
 def test_run_shell_nonzero_exit_code():
     from funshell import run_shell
 
-    result = run_shell("exit 3", printf=True)
-    assert result == "3"
+    assert run_shell("exit 3", printf=True) == "3"
+
+
+def test_run_shell_cwd():
+    from funshell import run_shell
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = run_shell("pwd", printf=False, cwd=tmp)
+        assert os.path.realpath(out) == os.path.realpath(tmp)
 
 
 def test_run_shell_timeout_is_handled():
@@ -52,25 +63,25 @@ def test_run_shell_timeout_is_handled():
     result = run_shell("sleep 5", printf=True, timeout=0.1)
     assert result == "run shell error: command timed out"
 
+    result_cap = run_shell("sleep 5", printf=False, timeout=0.1)
+    assert result_cap == "run shell error: command timed out"
+
 
 def test_run_shell_list_joins_commands_with_and():
     from funshell import run_shell_list
 
-    result = run_shell_list(["echo a", "echo b"], printf=False)
-    assert result == "a\nb"
+    assert run_shell_list(["echo a", "echo b"], printf=False) == "a\nb"
+    assert run_shell_list(["echo a", "echo b"], printf=True) == "0"
 
 
-def test_run_shell_list_printf_true_returns_exit_code():
-    from funshell import run_shell_list
-
-    result = run_shell_list(["echo a", "echo b"], printf=True)
-    assert result == "0"
-
-
-def test_proc_info_str():
+def test_proc_info_str_and_attrs():
     from funshell.kill import ProcInfo
 
     info = ProcInfo(pid=123, name="python", cmd="python3 -m foo", port=8080)
+    assert info.pid == 123
+    assert info.name == "python"
+    assert info.cmd == "python3 -m foo"
+    assert info.port == 8080
     text = str(info)
     assert "pid=123" in text
     assert "port=8080" in text
@@ -83,127 +94,67 @@ def test_process_finder_find_by_name_no_patterns_is_noop():
     result = finder.find_by_name(None)
     assert result is finder
     assert len(finder) == 0
+    assert not finder
 
 
-def test_process_finder_find_by_name_mocked():
+def test_process_finder_find_by_port_real_listener():
     from funshell.kill import ProcessFinder
 
-    fake_ps_output = (
-        "  PID COMMAND         COMMAND\n"
-        "  123 python          python3 /usr/bin/foo --serve\n"
-        "  456 bash            /bin/bash\n"
-    )
-    completed = subprocess.CompletedProcess(
-        args=["ps"], returncode=0, stdout=fake_ps_output, stderr=""
-    )
-    with patch("funshell.kill.subprocess.run", return_value=completed) as mock_run:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
         finder = ProcessFinder()
-        result = finder.find_by_name(("foo",))
+        result = finder.find_by_port(port)
 
-    mock_run.assert_called_once()
-    assert result is finder
-    assert len(finder) == 1
-    assert finder.procs[0].pid == 123
-    assert list(iter(finder))[0].pid == 123
+        assert result is finder
+        assert len(finder) >= 1
+        assert any(p.pid == os.getpid() and p.port == port for p in finder)
+        assert list(iter(finder)) == finder.procs
 
 
-def test_process_finder_find_by_port_mocked_lsof():
+def test_process_finder_find_by_name_and_kill_real_child():
     from funshell.kill import ProcessFinder
 
-    fake_lsof_output = (
-        "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
-        "python  42   user   3u  IPv4 12345      0t0  TCP *:8080 (LISTEN)\n"
+    marker = f"funshell_test_marker_{os.getpid()}"
+    child = subprocess.Popen(
+        [sys.executable, "-c", f"import time; _ = {marker!r}; time.sleep(30)"]
     )
-    completed = subprocess.CompletedProcess(
-        args=["lsof"], returncode=0, stdout=fake_lsof_output, stderr=""
-    )
-    with patch("funshell.kill.subprocess.run", return_value=completed):
-        finder = ProcessFinder()
-        result = finder.find_by_port(8080)
-
-    assert result is finder
-    assert len(finder) == 1
-    assert finder.procs[0].pid == 42
-    assert finder.procs[0].port == 8080
+    try:
+        finder = ProcessFinder().find_by_name((marker,))
+        assert any(p.pid == child.pid for p in finder)
+        outcomes = finder.kill(pids=[child.pid], sig="TERM")
+        assert outcomes == [(child.pid, True)]
+    finally:
+        child.wait(timeout=5)
 
 
-def test_process_finder_find_by_port_falls_back_when_lsof_is_missing():
-    from funshell.kill import ProcessFinder
+def test_kill_process_with_no_args_is_noop():
+    from funshell import kill_process
 
-    ss_output = (
-        "State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
-        'LISTEN 0      128    *:8080            *:*             users:(("python",pid=42,fd=3))\n'
-    )
-    completed = subprocess.CompletedProcess(
-        args=["ss"], returncode=0, stdout=ss_output, stderr=""
-    )
-    with (
-        patch(
-            "funshell.kill.subprocess.run", side_effect=[FileNotFoundError(), completed]
-        ),
-        patch.object(ProcessFinder, "_get_proc_name", return_value="python"),
-    ):
-        finder = ProcessFinder().find_by_port(8080)
-
-    assert [proc.pid for proc in finder] == [42]
-
-
-def test_process_finder_find_by_port_reports_when_lsof_and_ss_are_missing():
-    from funshell.kill import PortQueryCommandNotFoundError, ProcessFinder
-
-    with patch("funshell.kill.subprocess.run", side_effect=FileNotFoundError):
-        with pytest.raises(PortQueryCommandNotFoundError, match="lsof.*ss"):
-            ProcessFinder().find_by_port(8080)
-
-
-def test_process_finder_kill_never_runs_real_kill_command():
-    from funshell.kill import ProcessFinder
-
-    finder = ProcessFinder()
-    with patch("funshell.kill._run") as mock_run:
-        mock_run.return_value = subprocess.CompletedProcess(
-            args=["kill"], returncode=0, stdout="", stderr=""
-        )
-        outcomes = finder.kill(pids=[999999])
-
-    mock_run.assert_called_once_with(["kill", "-9", "999999"])
-    assert outcomes == [(999999, True)]
-
-
-def test_kill_process_with_no_args_is_noop_and_touches_nothing():
-    from funshell.kill import kill_process
-
-    # 不传端口和进程名时不应执行任何子进程调用。
     assert kill_process() == []
 
 
-def test_kill_process_mocked_end_to_end():
-    from funshell.kill import kill_process
+def test_kill_process_end_to_end_real_child():
+    from funshell import kill_process
 
-    fake_ps_output = (
-        "  PID COMMAND         COMMAND\n  789 myproc          myproc --run\n"
+    marker = f"funshell_kill_e2e_{os.getpid()}"
+    child = subprocess.Popen(
+        [sys.executable, "-c", f"import time; _ = {marker!r}; time.sleep(30)"]
     )
-    completed = subprocess.CompletedProcess(
-        args=["ps"], returncode=0, stdout=fake_ps_output, stderr=""
-    )
-    with (
-        patch("funshell.kill.subprocess.run", return_value=completed) as mock_run,
-    ):
-        outcomes = kill_process(name=("myproc",))
-
-    assert mock_run.call_args_list[-1].args[0] == ["kill", "-9", "789"]
-    assert outcomes == [(789, True)]
+    try:
+        outcomes = kill_process(name=(marker,), sig="TERM")
+        assert (child.pid, True) in outcomes
+    finally:
+        child.wait(timeout=5)
 
 
-def test_process_finder_kill_reports_failure_and_signal():
-    """底层 kill 失败时返回 False，并保留指定信号。"""
-    from funshell.kill import ProcessFinder
+def test_invalid_signal_raises_value_error():
+    from funshell.kill import ProcessFinder, kill_process
 
-    failed = subprocess.CompletedProcess(
-        args=["kill"], returncode=1, stdout="", stderr="denied"
-    )
-    with patch("funshell.kill._run", return_value=failed) as run:
-        outcomes = ProcessFinder().kill(pids=[123], sig="TERM")
+    with pytest.raises(ValueError, match="invalid signal"):
+        ProcessFinder().kill(pids=[999999], sig="9; id")
 
-    run.assert_called_once_with(["kill", "-15", "123"])
-    assert outcomes == [(123, False)]
+    with pytest.raises(ValueError, match="invalid signal"):
+        kill_process(name="nonexistent", sig="INVALID_SIG")

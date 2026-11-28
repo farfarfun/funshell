@@ -1,105 +1,70 @@
 # funshell
 
-轻量级 Python shell 命令执行工具：支持实时流式输出或捕获输出为字符串，并提供按端口/
-进程名查询与终止进程的 CLI 和 Python API。
+跨平台 shell 命令执行与端口/进程查杀工具。
+核心由 Rust 实现，同时提供 **零依赖 Python 库**、**独立原生命令行二进制** 和 **Rust 核心库** 三种形态。
 
-## 环境要求
-
-- Python >= 3.10
-- 进程/端口查询功能依赖系统命令 `lsof`（优先）或 `ss`（回退），以及 `ps`、`kill`；
-  这些命令在主流 Linux 发行版上通常已预装，缺失时可通过系统包管理器安装
-  （如 `apt install lsof iproute2 procps`）。
+- Linux 下端口查询直接读取 `/proc/net/*` 与 `/proc/<pid>/fd`，**不依赖 `lsof` / `ss` / `ps` / `kill`**，精简容器开箱即用；无结果时自动回退 `lsof` / `ss`。
+- 进程列表枚举基于原生系统接口，信号发送直接调用原生系统调用，支持 Linux / macOS / Windows。
+- Python 侧零运行时依赖，执行阻塞命令时自动释放 GIL。
 
 ## 安装
 
+命令行是独立的原生二进制，**不需要 Python 环境**。
+
+`pip install funshell` 只提供 Python API，**不带 `funshell` 命令**，避免与系统 PATH 冲突并减小 wheel 体积。
+
+### apt（Debian / Ubuntu）
+
 ```bash
-uv add funshell
-# 或
+curl -fsSL https://farfarfun.github.io/packages/farfarfun.gpg \
+  | sudo tee /usr/share/keyrings/farfarfun.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/farfarfun.gpg] https://farfarfun.github.io/packages/deb stable main" \
+  | sudo tee /etc/apt/sources.list.d/farfarfun.list
+sudo apt update && sudo apt install funshell
+```
+
+### Homebrew（macOS / Linux）
+
+```bash
+brew tap farfarfun/packages https://github.com/farfarfun/packages
+brew trust farfarfun/packages
+brew install funshell
+```
+
+### cargo
+
+```bash
+cargo install funshell
+```
+
+### 裸二进制
+
+从 [Releases](https://github.com/farfarfun/funshell/releases) 下载对应平台的预编译包（Linux 优先 musl 静态版）：
+
+```bash
+curl -fsSL https://github.com/farfarfun/funshell/releases/latest/download/funshell-x86_64-unknown-linux-musl.tar.gz \
+  | tar -xz
+sudo install -m 0755 funshell /usr/local/bin/
+```
+
+### 作为 Python 库
+
+```bash
 pip install funshell
+# 或
+uv add funshell
 ```
 
-## 开发
+需要 Python 3.12 或更高版本，零运行时依赖，各平台提供预编译 `abi3-py312` wheel。
 
-```bash
-uv sync --group dev
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
+### 作为 Rust 库
+
+```toml
+[dependencies]
+funshell-core = "0.1"
 ```
 
-## 快速开始
-
-```python
-from funshell import run_shell, run_shell_list
-
-# 实时输出到终端，返回退出码（字符串形式）
-exit_code = run_shell("echo hello world")
-# hello world
-# exit_code == "0"
-
-# 捕获输出为字符串
-output = run_shell("echo hello world", printf=False)
-# output == "hello world"
-```
-
-## API
-
-### `run_shell(command, printf=True, *, cwd=None, timeout=None, encoding="utf-8")`
-
-执行一条 shell 命令。
-
-| 参数        | 类型              | 默认值      | 说明                                 |
-|-------------|-------------------|-------------|--------------------------------------|
-| `command`   | `str`             | 必填        | 要执行的 shell 命令                  |
-| `printf`    | `bool`            | `True`      | `True`：实时输出到终端；`False`：捕获输出 |
-| `cwd`       | `str \| None`     | `None`      | 命令执行的工作目录                    |
-| `timeout`   | `float \| None`   | `None`      | 超时时间（秒）                        |
-| `encoding`  | `str`             | `"utf-8"`   | 捕获输出时使用的编码                  |
-
-**返回值：** `printf=True` 时返回退出码字符串；`printf=False` 时返回 stdout 内容字符串。
-
-### `run_shell_list(command_list, printf=True, *, cwd=None, timeout=None, encoding="utf-8")`
-
-依次执行多条命令（用 `&&` 连接，前一条失败则终止后续执行）。
-
-| 参数            | 类型              | 默认值      | 说明                         |
-|-----------------|-------------------|-------------|------------------------------|
-| `command_list`  | `list[str]`       | 必填        | 要依次执行的命令列表          |
-| `printf`        | `bool`            | `True`      | `True`：实时输出；`False`：捕获 |
-| `cwd`           | `str \| None`     | `None`      | 工作目录                      |
-| `timeout`       | `float \| None`   | `None`      | 整条命令链的超时时间（秒）     |
-| `encoding`      | `str`             | `"utf-8"`   | 捕获输出时使用的编码           |
-
-## 示例
-
-```python
-from funshell import run_shell, run_shell_list
-
-# 捕获命令输出
-result = run_shell("ls -la", printf=False)
-print(result)
-
-# 在指定目录下执行
-run_shell("git status", cwd="/path/to/repo")
-
-# 设置超时（秒）
-run_shell("sleep 100", timeout=5)
-# 返回："run shell error: command timed out"
-
-# 依次执行多条命令
-run_shell_list(["mkdir -p build", "cd build", "cmake .."])
-
-# 捕获多条命令的输出
-output = run_shell_list(["echo hello", "echo world"], printf=False)
-# output == "hello\nworld"
-```
-
-## 端口/进程查询与终止
-
-按端口号查询占用进程（或按进程名关键字匹配），并可选择直接终止，支持 CLI 和
-Python API 两种方式。
-
-### CLI
+## 命令行
 
 ```bash
 # 查询占用 8080 端口的进程
@@ -113,13 +78,47 @@ funshell name node code-server
 
 # 按进程名查询并用指定信号杀掉
 funshell name node --kill --sig TERM
+
+# 执行 shell 命令（支持 --cwd / --timeout / --capture）
+funshell run "echo hello world"
+funshell run "git status" --cwd /path/to/repo --timeout 10 --capture
 ```
 
-### Python API
+**注意**：`name` 子命令按完整命令行（含参数）做大小写不敏感子串匹配，终止前建议先不带 `--kill` 查看一遍匹配结果。
+
+## Python API
+
+### `run_shell` / `run_shell_list`
+
+```python
+from funshell import run_shell, run_shell_list
+
+# 实时输出到终端，返回退出码字符串
+exit_code = run_shell("echo hello world")  # "0"
+
+# 捕获 stdout 输出（去除首尾空白）
+output = run_shell("echo hello world", printf=False)  # "hello world"
+
+# 指定工作目录与超时（秒）
+run_shell("git status", cwd="/path/to/repo", timeout=5)
+
+# 依次执行多条命令（用 && 连接，前一条失败则终止）
+output = run_shell_list(["echo hello", "echo world"], printf=False)
+```
+
+| 参数 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `command` / `command_list` | `str` / `list[str]` | 必填 | 要执行的 shell 命令 |
+| `printf` | `bool` | `True` | `True` 实时输出并返回退出码字符串；`False` 捕获 stdout |
+| `cwd` | `str \| PathLike \| None` | `None` | 工作目录 |
+| `timeout` | `float \| None` | `None` | 超时时间（秒），超时自动终止子进程并返回 `"run shell error: command timed out"` |
+| `encoding` | `str` | `"utf-8"` | 捕获输出时使用的字符编码 |
+
+### `kill_process` / `ProcessFinder`
 
 ```python
 from funshell import kill_process
-from funshell.kill import ProcessFinder
+from funshell.kill import ProcInfo, ProcessFinder
 
 # 一步到位：按端口和/或进程名匹配并杀掉
 kill_process(port=8080)
@@ -132,15 +131,6 @@ for proc in finder:
     print(proc)  # pid=42 name=python port=8080 | python3 -m myserver
 finder.kill(sig="TERM")
 ```
-
-`find_by_port` 优先尝试 `lsof`，不可用时回退到 `ss`。若两个命令都不可用，会提示安装
-`lsof` 或 `iproute2`。若未查到进程，端口可能被其他用户持有的进程占用（可尝试 `sudo`），
-或该进程运行在容器内部。
-
-**注意**：`find_by_name` 按完整命令行（含参数）做子串匹配，匹配范围包含正在执行
-`funshell` 本身的进程（例如用 shell 调用 `funshell name foo --kill` 时，命令行里的
-`foo` 关键字会让该 `funshell` 进程及其父 shell 一并被匹配到）。请使用足够精确、不会
-出现在自身命令行中的关键字，终止前建议先不带 `--kill` 查看一遍匹配结果。
 
 ## License
 
